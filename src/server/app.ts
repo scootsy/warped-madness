@@ -50,7 +50,7 @@ const rulesSchema = z
 const sizeSchema = z.union([z.literal(16), z.literal(32), z.literal(64)]);
 
 export function createApp(db: DB): FastifyInstance {
-  const app = Fastify({ trustProxy: true, logger: process.env.NODE_ENV === 'test' ? false : { level: 'info' }, bodyLimit: 256 * 1024 });
+  const app = Fastify({ trustProxy: true, logger: process.env.NODE_ENV === 'test' ? false : { level: process.env.LOG_LEVEL ?? 'info' }, disableRequestLogging: process.env.LOG_REQUESTS !== '1', bodyLimit: 256 * 1024 });
   const brackets = new Brackets(db);
 
   app.register(cookie);

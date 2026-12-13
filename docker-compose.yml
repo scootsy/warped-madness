@@ -1,0 +1,25 @@
+# Warped Madness for Unraid (Dockhand, Compose Manager, or `docker compose up -d`).
+# Fill in the values marked CHANGE ME. Keys are optional: leave them blank if you don't have them.
+services:
+  warped-madness:
+    image: ghcr.io/scootsy/warped-madness:latest
+    container_name: warped-madness
+    restart: unless-stopped
+    ports:
+      - "8080:8080" # left side = port on your Unraid server; change it if 8080 is taken
+    volumes:
+      - /mnt/user/appdata/warped-madness:/data # database, artwork cache and backups
+    environment:
+      # CHANGE ME: a one-time code you type when you first open the app to create your owner account.
+      ADMIN_CODE: "pick-something-only-you-know"
+      # CHANGE ME: the address you'll use (the subdomain you set up in Nginx Proxy Manager),
+      # so invite links point to the right place. "warped" is only an example name.
+      PUBLIC_URL: "https://warped.scootsy.club"
+      # Optional popularity sources (Deezer works with no key at all).
+      LASTFM_API_KEY: ""
+      YOUTUBE_API_KEY: ""
+      # Apple Music country for search results.
+      APPLE_STOREFRONT: "us"
+      # Unraid's usual owner for appdata (nobody:users). Change only if you know you need to.
+      PUID: "99"
+      PGID: "100"
