@@ -147,6 +147,19 @@ const MIGRATIONS: string[] = [
     expires_at INTEGER NOT NULL
   );
   `,
+  // 2: phones that asked for push notifications
+  `
+  CREATE TABLE push_subscriptions (
+    endpoint TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    device TEXT,
+    created_at TEXT NOT NULL,
+    last_ok_at TEXT
+  );
+  CREATE INDEX push_user ON push_subscriptions(user_id);
+  `,
 ];
 
 export function openDb(dataDir: string, file = 'warped-madness.sqlite'): DB {

@@ -3,6 +3,7 @@
 import type { User } from './auth';
 import { cacheGet, cacheSet, now, type DB } from './db';
 import { publish } from './events';
+import type { Notice } from './push';
 import { blendScores, headline, storedValues } from './popularity';
 import { bad, conflict, forbidden, newId, notFound, token, coinFlip } from './util';
 import {
@@ -104,6 +105,10 @@ export interface Access {
 export class Brackets {
   constructor(private db: DB) {}
 
+  /** Called with each notification after the change that caused it is saved. */
+  onNotice: ((n: Notice) => void) | null = null;
+  private queued: Notice[] = [];
+
   // ---------- Loading ----------
   row(id: string): BracketRow {
     const r = this.db.prepare('SELECT * FROM brackets WHERE id = ?').get(id) as BracketRow | undefined;
@@ -162,6 +167,67 @@ export class Brackets {
         champion,
       };
     });
+  }
+
+  /** What a player still has to do, in a sentence (for nudges). */
+  owes(id: string, slot: PlayerSlot): string | null {
+    const row = this.row(id);
+    const p = this.players(id).find((x) => x.slot === slot);
+    if (!p) return null;
+    switch (row.phase) {
+      case 'setup':
+        return this.players(id).every((x) => x.half) ? 'Start the draft.' : 'Flip the coin to decide who builds which half.';
+      case 'draft': {
+        if (p.locked_at) return null;
+        const need = perRegion(row.size) * 2;
+        const have = this.entries(id).filter((e) => e.owner_slot === slot).length;
+        return have < need ? `You have ${have} of ${need} songs in. Finish your half and lock it.` : 'Your half is full. Lock it in.';
+      }
+      case 'reveal': {
+        const mine = this.db.prepare("SELECT COUNT(*) n FROM duplicates WHERE bracket_id = ? AND status != 'resolved' AND (loser_slot = ? OR loser_slot IS NULL)").get(id, slot) as { n: number };
+        return mine.n ? 'There’s a duplicate song to settle.' : 'The bracket is set. Start the picks.';
+      }
+      case 'picks': {
+        if (p.picks_final_at) return null;
+        const open = pickableGames(row.size, this.games(id), otherHalf(p.half!)).filter((g) => !g.winner).length;
+        return open ? `You have ${open} matchup${open === 1 ? '' : 's'} left to pick.` : 'Every matchup is picked. Finalize your picks.';
+      }
+      case 'championship':
+        return 'The Debate Room is waiting on you.';
+      default:
+        return null;
+    }
+  }
+
+  private lastNudge = new Map<string, number>();
+  /** Build a nudge for the other player (the caller sends it). */
+  nudge(id: string, user: User): { notice: Notice; to: string; userId: string | null } {
+    const row = this.row(id);
+    if (row.archived_at || row.phase === 'complete') throw forbidden('This bracket is finished.');
+    const me = this.requirePlayer(id, user);
+    const other = this.players(id).find((p) => p.slot !== me.slot)!;
+    if (!other.user_id) throw conflict(`${other.name} hasn’t joined yet. Send the invite link.`);
+    if (!this.waitingOn(id).includes(other.slot)) throw conflict(`${other.name} isn’t holding things up right now.`);
+    if (this.eitherCanMove(id)) throw conflict('Either of you can take this step, so go ahead and do it.');
+    const key = `${id}:${me.slot}`;
+    const last = this.lastNudge.get(key) ?? 0;
+    if (Date.now() - last < 10 * 60_000) throw conflict(`You just nudged ${other.name}. Give it a few minutes.`, 'too-soon');
+    this.lastNudge.set(key, Date.now());
+    const what = this.owes(id, other.slot) ?? 'Open the bracket.';
+    this.change(id, () => this.log(id, user.name, 'sent a nudge', other.name));
+    return {
+      notice: { userIds: [other.user_id], title: `👋 ${me.name} nudged you`, body: `${row.title}: ${what}`, url: `/b/${id}`, tag: `${id}:nudge` },
+      to: other.name,
+      userId: other.user_id,
+    };
+  }
+
+  /** True when the next step is one either player can take (so a nudge makes no sense). */
+  eitherCanMove(id: string): boolean {
+    const row = this.row(id);
+    if (row.phase === 'setup') return this.players(id).every((p) => p.user_id);
+    if (row.phase === 'reveal') return !(this.db.prepare("SELECT 1 FROM duplicates WHERE bracket_id = ? AND status != 'resolved'").get(id));
+    return false;
   }
 
   /** Which players the bracket is waiting on right now. */
@@ -269,6 +335,7 @@ export class Brackets {
       joined: !!p.user_id,
       lockedAt: p.locked_at,
       picksFinalAt: p.picks_final_at,
+      notify: p.user_id ? !!this.db.prepare('SELECT 1 FROM push_subscriptions WHERE user_id = ? LIMIT 1').get(p.user_id) : false,
     }));
     const regions = (this.db.prepare('SELECT idx, name FROM regions WHERE bracket_id = ? ORDER BY idx').all(id) as { idx: number; name: string }[]).map((r) => {
       const half = regionHalf(r.idx);
@@ -320,14 +387,34 @@ export class Brackets {
 
   // ---------- Change plumbing ----------
   private change<T>(id: string, fn: () => T): T {
-    const result = this.db.transaction(() => {
-      const out = fn();
-      this.db.prepare('UPDATE brackets SET version = version + 1 WHERE id = ?').run(id);
-      return out;
-    })();
+    this.queued = [];
+    let result: T;
+    try {
+      result = this.db.transaction(() => {
+        const out = fn();
+        this.db.prepare('UPDATE brackets SET version = version + 1 WHERE id = ?').run(id);
+        return out;
+      })();
+    } catch (e) {
+      this.queued = [];
+      throw e;
+    }
     const v = (this.db.prepare('SELECT version FROM brackets WHERE id = ?').get(id) as { version: number } | undefined)?.version;
     if (v) publish(id, v);
+    this.flushNotices();
     return result;
+  }
+  private flushNotices() {
+    const out = this.queued;
+    this.queued = [];
+    for (const n of out) if (n.userIds.length) this.onNotice?.(n);
+  }
+  /** Queue a notification for the given players (sent once the change is saved). */
+  private tell(id: string, to: PlayerSlot[], title: string, body: string, tag: string) {
+    const userIds = this.players(id)
+      .filter((p) => to.includes(p.slot) && p.user_id)
+      .map((p) => p.user_id!);
+    this.queued.push({ userIds, title, body, url: `/b/${id}`, tag: `${id}:${tag}` });
   }
   private log(id: string | null, who: string, action: string, detail = '') {
     this.db.prepare('INSERT INTO activity (bracket_id, user_name, action, detail, at) VALUES (?, ?, ?, ?, ?)').run(id, who, action, detail, now());
@@ -402,6 +489,7 @@ export class Brackets {
       // If the creator left the default placeholder, use the joiner's own name.
       if (/^player 2$/i.test(open.name)) this.db.prepare('UPDATE bracket_players SET name = ? WHERE bracket_id = ? AND slot = ?').run(user.name, row.id, open.slot);
       this.log(row.id, user.name, 'joined the bracket');
+      this.tell(row.id, [otherSlot(open.slot)], `${user.name} joined ${row.title}`, 'Flip the coin to decide who builds which half.', 'setup');
     });
     return row.id;
   }
@@ -418,6 +506,9 @@ export class Brackets {
       this.db.prepare('UPDATE brackets SET coin = ? WHERE id = ?').run(JSON.stringify({ result, leftSlot, at: now() }), id);
       this.setHalves(id, leftSlot);
       this.log(id, user.name, 'flipped the coin', `${result} — ${this.nameOf(id, leftSlot)} builds the left half`);
+      const me = this.slotOf(id, user)!;
+      const mine = leftSlot === me ? 'left' : 'right';
+      this.tell(id, [otherSlot(me)], `${user.name} flipped the coin: ${result}`, `You build the ${mine === 'left' ? 'right' : 'left'} half. Start the draft when you’re ready.`, 'setup');
     });
   }
 
@@ -430,6 +521,8 @@ export class Brackets {
       this.db.prepare('UPDATE brackets SET coin = NULL WHERE id = ?').run(id);
       this.setHalves(id, leftSlot);
       this.log(id, user.name, 'assigned halves', `${this.nameOf(id, leftSlot)} builds the left half`);
+      const me = this.slotOf(id, user);
+      if (me) this.tell(id, [otherSlot(me)], `${user.name} chose the halves`, `You build the ${leftSlot === me ? 'right' : 'left'} half.`, 'setup');
     });
   }
   private setHalves(id: string, leftSlot: PlayerSlot) {
@@ -447,6 +540,8 @@ export class Brackets {
     this.change(id, () => {
       this.db.prepare("UPDATE brackets SET phase = 'draft' WHERE id = ?").run(id);
       this.log(id, user.name, 'started the draft');
+      const me = this.slotOf(id, user)!;
+      this.tell(id, [otherSlot(me)], 'The draft is open', `Pick your ${perRegion(row.size) * 2} songs whenever you have a minute, then lock your half.`, 'draft');
     });
   }
 
@@ -663,7 +758,14 @@ export class Brackets {
       this.db.prepare('UPDATE bracket_players SET locked_at = ? WHERE bracket_id = ? AND slot = ?').run(now(), id, player.slot);
       this.log(id, user.name, 'locked their half');
       const players = this.players(id);
-      if (players.every((p) => p.locked_at)) this.beginReveal(id);
+      if (players.every((p) => p.locked_at)) {
+        this.beginReveal(id);
+        this.tell(id, [otherSlot(player.slot)], 'Both halves are locked', `${user.name} locked in. Open the app for the reveal.`, 'draft');
+      } else {
+        const other = players.find((p) => p.slot !== player.slot)!;
+        const theirs = this.entries(id).filter((e) => e.owner_slot === other.slot).length;
+        this.tell(id, [other.slot], `${user.name} locked their half`, `Your turn: you have ${theirs} of ${need} songs. Lock yours to see the reveal.`, 'draft');
+      }
     });
   }
 
@@ -724,6 +826,9 @@ export class Brackets {
     this.change(id, () => {
       this.db.prepare("UPDATE duplicates SET coin = ?, keep_entry = ?, loser_slot = ?, status = 'pending-replacement' WHERE id = ?").run(result, keep.id, lose.owner_slot, dupId);
       this.log(id, user.name, 'flipped for a duplicate', `${d.title}: ${result} — ${this.nameOf(id, keep.owner_slot)} keeps it`);
+      const me = this.slotOf(id, user)!;
+      const loser = lose.owner_slot === otherSlot(me);
+      this.tell(id, [otherSlot(me)], `Coin flip for “${d.title}”: ${result}`, loser ? 'You lost it. Pick a replacement song.' : 'You keep it.', 'reveal');
     });
   }
 
@@ -736,6 +841,8 @@ export class Brackets {
     this.change(id, () => {
       this.db.prepare("UPDATE brackets SET phase = 'picks' WHERE id = ?").run(id);
       this.log(id, user.name, 'opened the picks');
+      const me = this.slotOf(id, user)!;
+      this.tell(id, [otherSlot(me)], 'Picks are open', `Pick every winner on ${user.name}’s half, round by round, whenever suits you.`, 'picks');
     });
   }
 
@@ -824,6 +931,14 @@ export class Brackets {
       if (this.players(id).every((p) => p.picks_final_at)) {
         this.db.prepare("UPDATE brackets SET phase = 'championship' WHERE id = ?").run(id);
         this.log(id, 'Warped Madness', 'opened the Debate Room');
+        const fin = this.games(id)[finalRound(row.size) - 1][0];
+        const title = (eid: string | null) => {
+          const e = this.entries(id).find((x) => x.id === eid);
+          return e ? (JSON.parse(e.song) as Song).title : '?';
+        };
+        this.tell(id, [otherSlot(player.slot)], 'The Debate Room is open', `${title(fin.a)} vs ${title(fin.b)}. Make your case.`, 'championship');
+      } else {
+        this.tell(id, [otherSlot(player.slot)], `${user.name} finished their picks`, `Your turn: ${user.name} is waiting on your picks.`, 'picks');
       }
     });
   }
@@ -848,7 +963,10 @@ export class Brackets {
              ON CONFLICT(bracket_id, round, slot, user_slot) DO UPDATE SET emoji = excluded.emoji, robbed = excluded.robbed, at = excluded.at`,
           )
           .run(id, round, slot, player.slot, e, robbed ? 1 : 0, now());
-      if (robbed) this.log(id, user.name, 'cried robbery', '');
+      if (robbed) {
+        this.log(id, user.name, 'cried robbery', '');
+        this.tell(id, [otherSlot(player.slot)], `${user.name} says they were robbed`, 'They’re protesting one of your picks.', `robbed:${round}:${slot}`);
+      }
     });
   }
 
@@ -880,14 +998,21 @@ export class Brackets {
     this.change(id, () => {
       this.db.prepare('INSERT INTO posts (id, bracket_id, author_slot, author_name, body, at) VALUES (?, ?, ?, ?, ?, ?)').run(newId(), id, slot, name, text, now());
       this.log(id, name, 'posted in the Debate Room');
+      const to: PlayerSlot[] = slot === 'A' ? ['B'] : slot === 'B' ? ['A'] : ['A', 'B'];
+      this.tell(id, to, `${name} in the Debate Room`, text.length > 140 ? `${text.slice(0, 137)}…` : text, 'debate');
     });
   }
 
-  private crown(id: string, entryId: string, method: string, note: string | null, who: string) {
+  private crown(id: string, entryId: string, method: string, note: string | null, who: string, actorId: string | null = null) {
     const e = this.entries(id).find((x) => x.id === entryId)!;
     const song = JSON.parse(e.song) as Song;
     this.db.prepare("UPDATE brackets SET champion = ?, phase = 'complete' WHERE id = ?").run(JSON.stringify({ entryId, method, at: now(), note }), id);
     this.log(id, who, 'crowned the champion', `${song.title} — ${song.artist}`);
+    // Everyone hears about it, except a player who crowned it themselves.
+    const to = this.players(id)
+      .filter((p) => !actorId || p.user_id !== actorId)
+      .map((p) => p.slot);
+    this.tell(id, to, `👑 ${song.title} is the champion`, `${song.artist}${note ? ` · ${note}` : ''}`, 'complete');
   }
 
   concede(id: string, user: User) {
@@ -898,7 +1023,7 @@ export class Brackets {
     const entries = this.entries(id);
     const mine = [a, b].find((x) => entries.find((e) => e.id === x)!.owner_slot === player.slot)!;
     const winner = mine === a ? b : a;
-    this.change(id, () => this.crown(id, winner, 'concede', `${player.name} conceded`, user.name));
+    this.change(id, () => this.crown(id, winner, 'concede', `${player.name} conceded`, user.name, user.id));
   }
 
   judgeVote(judgeToken: string, entryId: string, name: string) {
@@ -934,7 +1059,7 @@ export class Brackets {
     const x = va.find((v) => v.source === source)!;
     const y = vb.find((v) => v.source === source)!;
     const winner = x.value >= y.value ? a : b;
-    this.change(id, () => this.crown(id, winner, 'popularity', `${x.label} vs ${y.label}`, user.name));
+    this.change(id, () => this.crown(id, winner, 'popularity', `${x.label} vs ${y.label}`, user.name, user.id));
   }
 
   // ---------- Wrap-up ----------
@@ -969,6 +1094,12 @@ export class Brackets {
       regions.forEach((r, i) => this.db.prepare('INSERT INTO regions (bracket_id, idx, name) VALUES (?, ?, ?)').run(newId_, i, r.name));
       this.log(newId_, user.name, 'started a rematch', row.title);
     })();
+    const me = players.find((p) => p.user_id === user.id);
+    if (me) {
+      this.queued = [];
+      this.tell(newId_, [otherSlot(me.slot)], `${user.name} wants a rematch`, 'Halves are swapped this time. Open it to start the draft.', 'setup');
+      this.flushNotices();
+    }
     return newId_;
   }
 
@@ -1045,7 +1176,7 @@ export class Brackets {
     const { a, b, row } = this.finalists(id);
     this.requirePhase(row, 'championship');
     if (entryId !== a && entryId !== b) throw bad('Pick one of the finalists.');
-    this.change(id, () => this.crown(id, entryId, 'admin', 'Set by the app owner', user.name));
+    this.change(id, () => this.crown(id, entryId, 'admin', 'Set by the app owner', user.name, user.id));
   }
 
   remove(id: string, user: User) {

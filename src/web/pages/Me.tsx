@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Smartphone, KeyRound, LogOut, LifeBuoy } from 'lucide-react';
 import { absoluteUrl, api, copyText } from '../lib/api';
 import { useSession } from '../lib/session';
+import { NotifySettings } from '../components/Notify';
 import { useAction, useToast } from '../lib/toast';
 
 export function Me() {
@@ -42,6 +43,8 @@ export function Me() {
           </p>
         </div>
       )}
+
+      <NotifySettings />
 
       <div className="panel section stack">
         <div className="row">
