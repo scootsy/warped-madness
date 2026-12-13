@@ -29,6 +29,9 @@ like an app.
 - **House rules:** artist cap, Blind Draft, duplicate rule (first one in keeps it, or a
   coin flip at reveal), live or sealed picks, and how the champion is crowned.
 - **Live:** both phones update as soon as the other player does anything.
+- **Take turns, on your own time:** a notification tells you when it's your move, and a
+  **Nudge** button lets you poke the other player (by notification or by text) when the
+  bracket is waiting on them.
 - **Extras:** hot takes, reactions, "robbed!" protests, listen-offs, a song ideas drawer,
   a zoomable full bracket, a TV mode for the big screen, a spectator link, a guest judge
   link, a shareable bracket image, a bracket file export, end-of-bracket stats and
@@ -36,8 +39,6 @@ like an app.
 
 **Not built yet (and why):**
 
-- **Push notifications.** On iPhone these need the app installed to the home screen plus
-  a push service. Doable later; the app keeps itself up to date while it's open.
 - **Apple Music playlist export.** This needs a paid Apple Developer account ($99/year).
   The brief said paid things stay optional, so it was left out.
 - **Importing a bracket file back in.** The export works; there is no import screen yet.
@@ -147,6 +148,32 @@ extra is needed in the Advanced tab.
 Open the site in **Safari** → tap **Share** → **Add to Home Screen**. It opens full-screen
 like an app. (It must be the `https://` address; installing needs HTTPS.)
 
+### Turn on notifications
+
+Each player does this once on each phone or computer they want notified on.
+
+- **iPhone or iPad:** install the app first (above), open it **from the Home Screen icon**
+  and sign in there. Then tap **Turn on notifications** on the bracket page (or on the
+  **Me** page) and allow them. Apple only allows this for Home Screen apps, on iOS 16.4
+  or newer.
+- **Android, Mac or PC:** open the site and tap **Turn on notifications**.
+
+The **Me** page has a **Send a test** button to check it works.
+
+**Who gets told what:** you're notified when the other player joins, flips the coin, opens
+the draft, locks their half, finishes their picks or posts in the Debate Room, when it's
+your turn, and when a champion is crowned. You're never notified about your own moves.
+
+**Nudge:** when the bracket is waiting on the other player, a **Nudge** button appears at
+the top of the bracket. It sends them a notification saying what they still need to do,
+or, if they haven't turned notifications on, opens your phone's share sheet so you can
+text them a link. You can nudge once every 10 minutes. It's hidden when the next step is
+one either of you can take, such as flipping the coin.
+
+Notifications need no account or key: the app creates its own signing keys on first start
+and keeps them in its database. If you ever delete the database, everyone just turns
+notifications on again.
+
 ### Updating
 
 New versions are built automatically whenever code lands on the `main` branch.
@@ -205,6 +232,8 @@ After adding keys, redeploy the stack.
 | `APPLE_RATE_PER_MINUTE` | `20` | Limit on calls to Apple's search |
 | `YOUTUBE_SEARCHES_PER_DAY` | `90` | Limit on YouTube searches |
 | `LOG_REQUESTS` | off | Set to `1` to log every web request |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | made up and saved | Notification signing keys. Only set these to bring keys over from another install |
+| `VAPID_SUBJECT` | `PUBLIC_URL` | Contact address sent to push services (a `mailto:` or `https:` address) |
 
 ---
 
@@ -230,3 +259,6 @@ Copy `.env.example` to `.env` for local settings. Never commit `.env`.
   iPhones and saves screenshots. Start the server first, then:
   `BASE=http://localhost:8080 ADMIN_CODE=yourcode OUT=./shots npx tsx tests/e2e/two-player.cjs`
   (it uses the live Apple API and expects a fresh, empty data folder).
+- `tests/e2e/notifications.cjs` checks notifications and nudges the same way, also on a
+  fresh data folder:
+  `BASE=http://localhost:8080 ADMIN_CODE=yourcode OUT=./shots npx tsx tests/e2e/notifications.cjs`

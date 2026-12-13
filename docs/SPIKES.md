@@ -163,6 +163,20 @@ ownership on start, and Docker checks its health every 30 seconds.
 *Why:* you never need to build anything on Windows. *Trade-off:* GitHub may mark a
 newly published image private. The README shows the one-time fix.
 
+### Notifications and nudges
+
+Standard Web Push, sent from the server with the `web-push` library. It's free, needs no
+account, and is the only kind of push an iPhone allows for a web app (iOS 16.4+, Home
+Screen apps only). The server makes its signing keys (VAPID) on first start and saves them
+in the database. It only sends to the push services of Apple, Google, Mozilla and
+Microsoft, and drops a device as soon as its push service says it's gone. Each move queues
+its notifications inside the same database change, and they're sent only if the change
+succeeds. A nudge falls back to a text (share sheet or `sms:` link) when the other player
+has no notifications turned on.
+
+*Why:* this works for two people thousands of miles apart without either keeping the app
+open. *Trade-off:* on iPhone, each player must install the app to the Home Screen first.
+
 ### Testing
 
 - **Unit tests** for bracket rules: pairings, regions and halves, round names, pick
@@ -175,6 +189,11 @@ newly published image private. The README shows the one-time fix.
   16-song bracket against live Apple search, taking screenshots of every phase, plus
   desktop, TV mode and the exported image. This caught several real bugs before release,
   including a blank screen on newer Chrome versions.
+- **Notification tests** (`tests/push.test.ts`): who gets told about each move (never
+  yourself), the nudge wording, its 10-minute limit and when it's refused, dropping dead
+  devices, and a real encrypted payload decrypted again to prove the encryption is right.
+  A browser run also checked the prompt (desktop and iPhone), turning notifications on and
+  off, both nudge sheets, the Me page, and the app showing a delivered notification.
 - **Live spike** (`npm run spike`) for the outside services.
 - **Docker image:** built and run locally. It served the app, passed its health check,
   ran as user 99 and wrote its database as 99:100 into a folder Docker had created as root.
@@ -186,4 +205,7 @@ newly published image private. The README shows the one-time fix.
   checking: Add to Home Screen, previews playing, and the image share sheet.
 - Nginx Proxy Manager and Cloudflare in front of it: the settings in the README are
   standard, but they haven't been tried against your setup.
-- The GitHub Actions workflow runs for the first time when this is pushed.
+- A notification actually arriving on a phone. The server reached Google's push service
+  from here (Google rejected the made-up test device, which is the expected answer), but
+  no real phone was available. Apple's push service wasn't tried at all. Use **Send a
+  test** on the Me page after installing.

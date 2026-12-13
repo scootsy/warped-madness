@@ -64,3 +64,66 @@ self.addEventListener('fetch', (event) => {
     );
   }
 });
+
+// ---------- Push notifications ----------
+// The server sends { title, body, url, tag }. A newer notice with the same tag replaces the
+// older one, so a busy Debate Room doesn't stack up a pile of alerts.
+self.addEventListener('push', (event) => {
+  let data = {};
+  try {
+    data = event.data ? event.data.json() : {};
+  } catch {
+    data = { body: event.data ? event.data.text() : '' };
+  }
+  const title = data.title || 'Warped Madness';
+  const options = {
+    body: data.body || 'Something happened in your bracket.',
+    icon: '/icons/icon-192.png',
+    badge: '/icons/icon-192.png',
+    tag: data.tag || undefined,
+    renotify: !!data.tag,
+    data: { url: data.url || '/' },
+  };
+  event.waitUntil(
+    Promise.all([
+      self.registration.showNotification(title, options),
+      // A dot on the Home Screen icon until the app is opened (where supported).
+      self.navigator.setAppBadge ? self.navigator.setAppBadge(1).catch(() => {}) : Promise.resolve(),
+    ]),
+  );
+});
+
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  const url = new URL((event.notification.data && event.notification.data.url) || '/', self.location.origin).href;
+  event.waitUntil(
+    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      const open = list.find((c) => c.url.startsWith(self.location.origin));
+      if (open) {
+        // The app routes itself; this also works where navigate() isn't available.
+        open.postMessage({ type: 'open', url });
+        return open.focus();
+      }
+      return self.clients.openWindow(url);
+    }),
+  );
+});
+
+// The phone can swap the push address on its own; sign up again with the new one.
+self.addEventListener('pushsubscriptionchange', (event) => {
+  event.waitUntil(
+    fetch('/api/push/key', { credentials: 'same-origin' })
+      .then((r) => r.json())
+      .then((k) =>
+        self.registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: k.publicKey }).then((sub) =>
+          fetch('/api/push/subscribe', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'content-type': 'application/json', 'x-wm': '1' },
+            body: JSON.stringify({ subscription: sub.toJSON(), device: 'renewed' }),
+          }),
+        ),
+      )
+      .catch(() => {}),
+  );
+});

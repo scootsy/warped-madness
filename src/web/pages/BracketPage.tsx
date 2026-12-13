@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ArrowLeft, Gamepad2, Network, MessagesSquare, MoreHorizontal, Tv, Share2, Eye, Gavel, ImageDown, FileDown, Undo2, Unlock, Crown, Trash2, Archive, ArchiveRestore, Repeat } from 'lucide-react';
 import { Loading, PhaseStepper, Seed } from '../components/ui';
+import { NotifyPrompt, NudgeButton } from '../components/Notify';
 import { FullBracket, RegionView } from '../components/Bracket';
 import { MatchupSheet } from '../components/MatchupSheet';
 import { Lobby, RulesSummary } from '../phases/Lobby';
@@ -72,8 +73,10 @@ export function BracketPage() {
         <div className="status-line">
           <span className="dot" style={{ background: v.waitingOn.includes(v.me?.slot ?? ('-' as never)) ? 'var(--acid)' : 'var(--line-2)' }} />
           <span>{statusText(v)}</span>
+          <NudgeButton v={v} />
         </div>
         <div className="spacer" />
+        {v.me && v.s.phase !== 'complete' && <NotifyPrompt />}
         {tab === 'play' && <PlayTab v={v} goBracket={() => setTab('bracket')} />}
         {tab === 'bracket' && <BracketTab v={v} />}
         {tab === 'feed' && <FeedTab v={v} />}

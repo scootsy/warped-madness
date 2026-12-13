@@ -1,4 +1,4 @@
-import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import Fastify, { LogController, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import fastifyStatic from '@fastify/static';
 import fs from 'node:fs';
@@ -22,6 +22,7 @@ import {
   type User,
 } from './auth';
 import { Brackets } from './brackets';
+import { Push } from './push';
 import { streamEvents, publish } from './events';
 import { artistTopSongs, resolveLink, searchSongs } from './apple';
 import { availableSources, candidates, chooseMatch, clearMatch, fetchMissing, refreshValues } from './popularity';
@@ -49,9 +50,13 @@ const rulesSchema = z
   .partial();
 const sizeSchema = z.union([z.literal(16), z.literal(32), z.literal(64)]);
 
-export function createApp(db: DB): FastifyInstance {
-  const app = Fastify({ trustProxy: true, logger: process.env.NODE_ENV === 'test' ? false : { level: process.env.LOG_LEVEL ?? 'info' }, disableRequestLogging: process.env.LOG_REQUESTS !== '1', bodyLimit: 256 * 1024 });
+export function createApp(db: DB, opts: { push?: Push } = {}): FastifyInstance {
+  const app = Fastify({ trustProxy: true, logger: process.env.NODE_ENV === 'test' ? false : { level: process.env.LOG_LEVEL ?? 'info' }, logController: new LogController({ disableRequestLogging: process.env.LOG_REQUESTS !== '1' }), bodyLimit: 256 * 1024 });
   const brackets = new Brackets(db);
+  const push = opts.push ?? new Push(db);
+  brackets.onNotice = (n) => {
+    push.send(n).catch((e) => app.log.warn(`Push failed: ${(e as Error).message}`));
+  };
 
   app.register(cookie);
   app.decorateRequest('user', null);
@@ -379,6 +384,31 @@ export function createApp(db: DB): FastifyInstance {
     brackets.post(bid(req), { user: me(req) }, body);
     return ok;
   });
+  app.post('/api/brackets/:id/nudge', async (req) => {
+    const out = brackets.nudge(bid(req), me(req));
+    const sent = await push.send(out.notice);
+    return { to: out.to, sent };
+  });
+
+  // Push notifications
+  const subSchema = z.object({ endpoint: z.string().url().max(2000), keys: z.object({ p256dh: z.string().min(10).max(200), auth: z.string().min(8).max(100) }) });
+  app.get('/api/push/key', async (req) => ({ publicKey: push.publicKey, devices: push.devices(me(req).id) }));
+  app.post('/api/push/subscribe', async (req) => {
+    const body = z.object({ subscription: subSchema, device: z.string().max(120).nullable().optional() }).parse(req.body);
+    push.subscribe(me(req).id, body.subscription, body.device ?? null);
+    return ok;
+  });
+  app.post('/api/push/unsubscribe', async (req) => {
+    const body = z.object({ endpoint: z.string().max(2000) }).parse(req.body);
+    push.unsubscribe(me(req).id, body.endpoint);
+    return ok;
+  });
+  app.post('/api/push/test', async (req) => {
+    const user = me(req);
+    const sent = await push.send({ userIds: [user.id], title: 'Notifications are on', body: 'You’ll hear from Warped Madness when it’s your turn.', url: '/', tag: 'test' });
+    return { sent };
+  });
+
   app.post('/api/brackets/:id/concede', async (req) => (brackets.concede(bid(req), me(req)), ok));
   app.post('/api/brackets/:id/settle-by-numbers', async (req) => (brackets.settleByNumbers(bid(req), me(req)), ok));
   app.post('/api/brackets/:id/archive', async (req) => {

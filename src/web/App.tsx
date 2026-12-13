@@ -1,4 +1,5 @@
-import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { useEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 import { MotionConfig } from 'motion/react';
 import { SessionProvider, useSession } from './lib/session';
 import { AudioProvider } from './lib/audio';
@@ -13,6 +14,41 @@ import { Me } from './pages/Me';
 import { BracketPage } from './pages/BracketPage';
 import { GuestPage } from './pages/GuestPage';
 import { Broadcast } from './pages/Broadcast';
+import { clearBadge, syncPush } from './lib/push';
+
+/** Notification plumbing: open the right page from a tap, clear the badge, keep the device signed up. */
+function PushBridge() {
+  const nav = useNavigate();
+  const { user } = useSession();
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return;
+    const onMessage = (e: MessageEvent) => {
+      const d = e.data as { type?: string; url?: string } | null;
+      if (d?.type === 'open' && d.url) {
+        const u = new URL(d.url, window.location.origin);
+        if (u.origin === window.location.origin) nav(u.pathname + u.search);
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', onMessage);
+    return () => {
+      navigator.serviceWorker.removeEventListener('message', onMessage);
+    };
+  }, [nav]);
+  useEffect(() => {
+    clearBadge();
+    const onVis = () => {
+      if (document.visibilityState === 'visible') clearBadge();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
+  useEffect(() => {
+    if (user) void syncPush();
+  }, [user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  return null;
+}
 
 function Gate({ children }: { children: React.ReactNode }) {
   const { user, loading, setupNeeded } = useSession();
@@ -42,6 +78,7 @@ export function App() {
           <ToastProvider>
             <AudioProvider>
               <InsecureBanner />
+              <PushBridge />
               <Routes>
                 <Route path="/setup" element={<FirstRun />} />
                 <Route path="/login" element={<Login />} />

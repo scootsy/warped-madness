@@ -75,6 +75,7 @@ export interface PlayerInfo {
   joined: boolean;
   lockedAt: string | null;
   picksFinalAt: string | null;
+  notify: boolean; // has push notifications turned on somewhere
 }
 
 export interface RegionInfo {
